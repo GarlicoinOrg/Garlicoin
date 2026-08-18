@@ -146,7 +146,7 @@ class FrameworkInfo(object):
             info.sourceResourcesDirectory = os.path.join(info.frameworkPath, "Resources")
             info.sourceContentsDirectory = os.path.join(info.frameworkPath, "Contents")
             info.sourceVersionContentsDirectory = os.path.join(info.frameworkPath, "Versions", info.version, "Contents")
-            info.destinationResourcesDirectory = os.path.join(cls.bundleFrameworkDirectory, info.frameworkName, "Resources")
+            info.destinationResourcesDirectory = os.path.join(cls.bundleFrameworkDirectory, info.frameworkName, "Versions", info.version, "Resources")
             info.destinationContentsDirectory = os.path.join(cls.bundleFrameworkDirectory, info.frameworkName, "Contents")
             info.destinationVersionContentsDirectory = os.path.join(cls.bundleFrameworkDirectory, info.frameworkName, "Versions", info.version, "Contents")
         
@@ -289,6 +289,18 @@ def copyFramework(framework, path, verbose):
             os.symlink(linkto, linkfrom)
             if verbose >= 2:
                 print("Linked:", linkfrom, "->", linkto)
+
+        frameworkPath = os.path.join(path, "Contents", "Frameworks", framework.frameworkName)
+        frameworkLinks = (
+            (framework.binaryName, os.path.join("Versions", "Current", framework.binaryName)),
+            ("Resources", os.path.join("Versions", "Current", "Resources")),
+        )
+        for linkName, linkTarget in frameworkLinks:
+            linkPath = os.path.join(frameworkPath, linkName)
+            if not os.path.lexists(linkPath):
+                os.symlink(linkTarget, linkPath)
+                if verbose >= 2:
+                    print("Linked:", linkPath, "->", linkTarget)
         fromResourcesDir = framework.sourceResourcesDirectory
         if os.path.exists(fromResourcesDir):
             toResourcesDir = os.path.join(path, framework.destinationResourcesDirectory)
@@ -322,6 +334,10 @@ def deployFrameworks(frameworks, bundlePath, binaryPath, strip, verbose, deploym
     
     while len(frameworks) > 0:
         framework = frameworks.pop(0)
+        if framework.frameworkName in deploymentInfo.deployedFrameworks:
+            if verbose >= 2:
+                print(framework.frameworkName, "already deployed, skipping.")
+            continue
         deploymentInfo.deployedFrameworks.append(framework.frameworkName)
         
         if verbose >= 2:
@@ -352,6 +368,16 @@ def deployFrameworks(frameworks, bundlePath, binaryPath, strip, verbose, deploym
         changeIdentification(framework.deployedInstallName, deployedBinaryPath, verbose)
         # Check for framework dependencies
         dependencies = getFrameworks(deployedBinaryPath, verbose)
+
+        # Homebrew libraries commonly refer to sibling dylibs via @rpath.
+        # Resolve those references from the original library directory when
+        # copying dependencies into the application bundle.
+        sourceDirectory = os.path.dirname(framework.sourceFilePath)
+        for dependency in dependencies:
+            if dependency.sourceFilePath.startswith("@rpath/"):
+                sourceFilePath = os.path.join(sourceDirectory, os.path.basename(dependency.sourceFilePath))
+                if os.path.exists(sourceFilePath):
+                    dependency.sourceFilePath = sourceFilePath
         
         for dependency in dependencies:
             changeInstallName(dependency.installName, dependency.deployedInstallName, deployedBinaryPath, verbose)
@@ -551,7 +577,8 @@ if len(config.fancy) == 1:
         sys.exit(1)
     
     try:
-        fancy = plistlib.readPlist(p)
+        with open(p, "rb") as plist_file:
+            fancy = plistlib.load(plist_file)
     except:
         if verbose >= 1:
             sys.stderr.write("Error: Could not parse fancy disk image plist at \"%s\"\n" % (p))
